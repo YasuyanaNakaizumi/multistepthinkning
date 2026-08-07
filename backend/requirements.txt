@@ -1,0 +1,33 @@
+# PDF処理
+pymupdf
+pymupdf4llm
+Pillow>=10.0.0
+
+# Azure サービス
+azure-storage-blob>=12.19.0
+azure-search-documents>=11.4.0
+azure-cosmos>=4.5.0
+azure-identity>=1.15.0
+
+# Cohere Embed
+cohere>=5.0.0
+
+# API サーバー
+fastapi>=0.109.0
+uvicorn>=0.27.0
+python-multipart>=0.0.6
+
+# ユーティリティ
+python-dotenv>=1.0.0
+pydantic>=2.5.0
+aiofiles>=23.2.1
+PyJWT>=2.8.0
+
+# HTTP client
+httpx>=0.27.0
+
+# Azure AI Foundry (Inference)
+azure-ai-inference>=1.0.0b9
+
+# Frontend
+streamlit>=1.31.0
