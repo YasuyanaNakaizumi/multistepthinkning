@@ -74,6 +74,7 @@ router.post('/api/chat/stream', async (req: Request, res: Response) => {
       selectedDocuments,
       chatSessionId,
       chatHistory: chatHistory || [],
+      userEmail: rawUserEmail,
     };
 
     const initial = await reasoningService.processRequest(request);
