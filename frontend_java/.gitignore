@@ -6,18 +6,17 @@ node_modules/
 # Testing
 coverage/
 
-# Production
+# Build outputs
 dist/
 build/
+*.tsbuildinfo
 
-# Environment variables
+# Environment / secrets (keep .env.example trackable)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
 
-# IDE
+# IDE / editor
 .vscode/
 .idea/
 *.swp
@@ -27,14 +26,33 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+Desktop.ini
 
-# Logs
+# Logs (GPT call JSON lives under logs/gpt-calls/)
 logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+pnpm-debug.log*
 
-# Data files (examples - adjust as needed)
+# Runtime / local data (required on disk for Docker COPY; not versioned)
 md_out_toc/
 documents.json
+
+# Secrets / certificates
+*.pem
+*.key
+*.crt
+*.der
+*.p12
+*.pfx
+certificate.crt
+private_key.pem
+
+# Local archives / samples
+*.zip
+
+# Misc
+.cache/
+*.local

@@ -1,0 +1,24 @@
+# Used when build context is ./frontend (docker-compose)
+node_modules
+dist
+build
+coverage
+.vite
+*.tsbuildinfo
+
+.env
+.env.*
+!.env.example
+
+.git
+.vscode
+.idea
+.cursor
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+*.log
+*.md
+*.zip
+Dockerfile

@@ -18,13 +18,21 @@
 *.pfx
 *.crt
 *.der
+# Azure AD certs used by frontend_java (paths in .env)
+certificate.crt
+private_key.pem
 
-# Logs
+# Logs (incl. GPT I/O JSON under frontend_java/logs/gpt-calls/)
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Runtime / local data (Docker mounts; not versioned)
+md_out_toc/
+documents.json
 
 # Generated files
 **/public/prompts.html
@@ -33,17 +41,24 @@ __imgtest.ts
 # OS / editor
 .DS_Store
 Thumbs.db
+Desktop.ini
 .vscode/
 .idea/
 *.swp
 *.swo
+*~
 
-# Python cache
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
 
 # Misc
 .cache/
 coverage/
 *.local
+*.zip

@@ -33,11 +33,11 @@ function resolvePathFromRepoRoot(p: string): string {
   return resolveRepoPath(p);
 }
 
-// Load env vars from the top-level backend/.env used by the Python backend.
-// In this repo, `npm run dev` starts this Node backend from `frontend_java/backend`,
-// while the shared secrets live in the sibling `../backend/.env` at the repo root.
-// Keep override enabled so the shared backend/.env wins even if a parent process already injected values.
-const envFilePath = resolveRepoPath('..', '..', 'backend', '.env');
+// Load env vars from `frontend_java/.env`.
+// `npm run dev` starts this Node backend from `frontend_java/backend`,
+// so the .env file is expected to live in the parent `frontend_java` directory.
+// Keep override enabled so the local .env wins even if a parent process already injected values.
+const envFilePath = resolveRepoPath('..', '.env');
 dotenv.config({ path: envFilePath, override: true });
 
 // Resolve a relative path against the .env file's directory, regardless of the CWD.
@@ -62,10 +62,9 @@ export const config = {
   azureOpenAI: {
     endpoint: env(process.env.AZURE_OPENAI_ENDPOINT),
     apiKey: env(process.env.AZURE_OPENAI_API_KEY),
-    apiVersion: env(process.env.AZURE_OPENAI_API_VERSION) || '2025-04-01-preview',
-    deployment: env(process.env.AZURE_OPENAI_DEPLOYMENT)
-      || env(process.env.AZURE_OPENAI_DEPLOYMENT_NAME)
-      || env(process.env.AZURE_OPENAI_DEPLOYMENT_NAME),
+    deployment:
+      env(process.env.AZURE_OPENAI_DEPLOYMENT) ||
+      env(process.env.AZURE_OPENAI_DEPLOYMENT_NAME),
   },
 
   // Azure Foundry / Model Inference (Embeddings)
@@ -73,7 +72,6 @@ export const config = {
     endpoint: env(process.env.AZURE_AI_INFERENCE_ENDPOINT),
     modelName: env(process.env.AZURE_AI_INFERENCE_MODEL_NAME),
     apiKey: env(process.env.AZURE_AI_INFERENCE_API_KEY) || env(process.env.AZURE_OPENAI_API_KEY),
-    // If you use Entra ID auth, set AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_CLIENT_SECRET
     authMode: (process.env.AZURE_AI_INFERENCE_AUTH_MODE || 'api_key') as 'api_key' | 'entra_id',
   },
   
