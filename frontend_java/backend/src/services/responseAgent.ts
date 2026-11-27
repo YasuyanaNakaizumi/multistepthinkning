@@ -435,6 +435,7 @@ async function createResponses(
     console.log(`[GPT]   endpoint override (${logLabel}): ${url}`);
   }
   logGptExchange(logLabel, body);
+  const startedAtMs = Date.now();
   let resp: Response;
   try {
     resp = await fetch(url, {
@@ -447,12 +448,27 @@ async function createResponses(
       signal,
     });
   } catch (error) {
+    gptLog?.record(logLabel, body, null, {
+      startedAtMs,
+      durationMs: Date.now() - startedAtMs,
+      ok: false,
+      error: (error as Error).message,
+      detail: { endpoint: url, stream: false },
+    });
     if (isAbortError(error) || signal?.aborted) throw new AgentAbortedError();
     throw error;
   }
   if (!resp.ok) {
     const txt = await resp.text().catch(() => '');
-    throw new Error(`Azure Responses API error: ${resp.status} ${resp.statusText} ${txt}`);
+    const errMsg = `Azure Responses API error: ${resp.status} ${resp.statusText} ${txt}`;
+    gptLog?.record(logLabel, body, { status: resp.status, body: txt.slice(0, 2000) }, {
+      startedAtMs,
+      durationMs: Date.now() - startedAtMs,
+      ok: false,
+      error: errMsg,
+      detail: { endpoint: url, stream: false, httpStatus: resp.status },
+    });
+    throw new Error(errMsg);
   }
   const data: any = await resp.json();
   const calls = extractFunctionCalls(data);
@@ -484,7 +500,18 @@ async function createResponses(
       })
     )}`
   );
-  gptLog?.record(logLabel, body, data);
+  gptLog?.record(logLabel, body, data, {
+    startedAtMs,
+    durationMs: Date.now() - startedAtMs,
+    ok: true,
+    detail: {
+      endpoint: url,
+      stream: false,
+      responseId: data?.id,
+      status: data?.status,
+      functionCallCount: calls.length,
+    },
+  });
   return data;
 }
 
@@ -550,6 +577,7 @@ async function streamResponsesTurn(
   const apiKey = requireNonEmpty(config.azureOpenAI.apiKey, 'AZURE_OPENAI_API_KEY');
   const startedAt = Date.now();
   let firstReported = false;
+  let firstTokenMs: number | undefined;
   logGptExchange(logLabel, { ...body, stream: true });
 
   let resp: Response;
@@ -564,12 +592,27 @@ async function streamResponsesTurn(
       signal,
     });
   } catch (error) {
+    gptLog?.record(logLabel, { ...body, stream: true }, null, {
+      startedAtMs: startedAt,
+      durationMs: Date.now() - startedAt,
+      ok: false,
+      error: (error as Error).message,
+      detail: { endpoint: url, stream: true },
+    });
     if (isAbortError(error) || signal?.aborted) throw new AgentAbortedError();
     throw error;
   }
   if (!resp.ok || !resp.body) {
     const txt = await resp.text().catch(() => '');
-    throw new Error(`Azure Responses stream error: ${resp.status} ${resp.statusText} ${txt}`);
+    const errMsg = `Azure Responses stream error: ${resp.status} ${resp.statusText} ${txt}`;
+    gptLog?.record(logLabel, { ...body, stream: true }, { status: resp.status, body: txt.slice(0, 2000) }, {
+      startedAtMs: startedAt,
+      durationMs: Date.now() - startedAt,
+      ok: false,
+      error: errMsg,
+      detail: { endpoint: url, stream: true, httpStatus: resp.status },
+    });
+    throw new Error(errMsg);
   }
 
   const reader = resp.body.getReader();
@@ -594,7 +637,8 @@ async function streamResponsesTurn(
   const reportFirst = () => {
     if (!firstReported) {
       firstReported = true;
-      turnHooks.onModelFirstToken?.(Math.max(0, Date.now() - startedAt));
+      firstTokenMs = Math.max(0, Date.now() - startedAt);
+      turnHooks.onModelFirstToken?.(firstTokenMs);
     }
   };
 
@@ -960,7 +1004,21 @@ async function streamResponsesTurn(
   console.log(
     `[GPT]   response (${logLabel}): calls=${functionCalls.length} finalChars=${finalText.length} reasoning=${reasoningSummary ? `${reasoningSummary.length}chars` : hadReasoningItem ? 'encrypted-only' : 'none'} ${clipForLog(finalText)}`
   );
-  gptLog?.record(logLabel, { ...body, stream: true }, rawForLog);
+  gptLog?.record(logLabel, { ...body, stream: true }, rawForLog, {
+    startedAtMs: startedAt,
+    durationMs: Date.now() - startedAt,
+    firstTokenMs,
+    ok: true,
+    detail: {
+      endpoint: url,
+      stream: true,
+      responseId,
+      functionCallCount: functionCalls.length,
+      finalChars: finalText.length,
+      commentaryChars: commentaryText.length,
+      hasReasoning: Boolean(reasoningSummary) || hadReasoningItem,
+    },
+  });
   return { text: finalText, functionCalls, usage, responseId };
 }
 
@@ -1023,6 +1081,21 @@ export async function runResponseAgent(options: {
   const steps: ThinkingStep[] = [];
   const hooks = options.hooks || {};
   let activeToolGroupId: string | undefined;
+
+  // No separate Azure SDK client object — HTTP client is per-request fetch + api-key.
+  gptLog.phase({
+    kind: 'setup',
+    label: 'agent_start',
+    durationMs: 0,
+    detail: {
+      mode,
+      selectedDocumentCount: options.selectedDocuments.length || options.selectedDocumentNumbers.length,
+      hasIncomingConversationId: Boolean(String(options.conversationId || '').trim()),
+      hasIncomingPreviousResponseId: Boolean(String(options.previousResponseId || '').trim()),
+      httpClient: 'fetch+api-key (no persistent SDK client)',
+    },
+    ok: true,
+  });
 
   const toolCtx: AgentToolContext = {
     mode,
@@ -1189,10 +1262,21 @@ export async function runResponseAgent(options: {
 
   // Always try Blob first: restore conversation id AND prior PDF/image citation maps.
   if (options.chatSessionId) {
-    const stored = await getConversationIdRecord({
-      userEmail: options.userEmail,
-      chatSessionId: options.chatSessionId,
-    }).catch(() => null);
+    const blobRestoreStarted = Date.now();
+    let blobOk = true;
+    let blobError: string | undefined;
+    let stored: Awaited<ReturnType<typeof getConversationIdRecord>> = null;
+    try {
+      stored = await getConversationIdRecord({
+        userEmail: options.userEmail,
+        chatSessionId: options.chatSessionId,
+      });
+    } catch (error) {
+      blobOk = false;
+      blobError = (error as Error).message;
+      stored = null;
+    }
+
     if (stored?.status === 'active') {
       if (
         !conversationId &&
@@ -1212,19 +1296,48 @@ export async function runResponseAgent(options: {
       }
 
       if ((stored.pdfRefs?.length || stored.imageRefs?.length) && !assetsHydrated) {
+        const hydrateStarted = Date.now();
         await assetStore.hydratePersisted({
           pdfRefs: stored.pdfRefs,
           imageRefs: stored.imageRefs,
         });
         assetsHydrated = true;
+        gptLog.phase({
+          kind: 'blob',
+          label: 'hydrate_asset_store',
+          startedAtMs: hydrateStarted,
+          durationMs: Date.now() - hydrateStarted,
+          ok: true,
+          detail: {
+            pdfRefs: stored.pdfRefs?.length || 0,
+            imageRefs: stored.imageRefs?.length || 0,
+          },
+        });
         console.log(
           `[Conversation] hydrated assets pdf=${stored.pdfRefs?.length || 0} images=${stored.imageRefs?.length || 0} nextRef≈shop-${assetStore.refLinkMap.size ? 'continued' : '1'}`
         );
       }
     }
+
+    gptLog.phase({
+      kind: 'blob',
+      label: 'restore_conversation_from_blob',
+      startedAtMs: blobRestoreStarted,
+      durationMs: Date.now() - blobRestoreStarted,
+      ok: blobOk,
+      error: blobError,
+      detail: {
+        chatSessionId: options.chatSessionId,
+        status: stored?.status || null,
+        restoredConversationId: conversationId || null,
+        restoredPreviousResponseId: previousResponseId || null,
+        foundRecord: Boolean(stored),
+      },
+    });
   }
 
   if (!conversationId) {
+    const createStarted = Date.now();
     try {
       const created = await createAzureConversation({
         metadata: {
@@ -1235,14 +1348,65 @@ export async function runResponseAgent(options: {
       conversationId = created.id;
       conversationJustCreated = true;
       conversationResponsesEndpoint = getConversationResponsesEndpoint();
+      gptLog.phase({
+        kind: 'conversation',
+        label: 'create_azure_conversation',
+        startedAtMs: createStarted,
+        durationMs: Date.now() - createStarted,
+        ok: true,
+        detail: {
+          conversationId: created.id,
+          endpointUsed: created.endpointUsed || null,
+          responsesEndpoint: conversationResponsesEndpoint,
+          object: created.object,
+          created_at: created.created_at,
+        },
+      });
     } catch (error) {
       conversationApiAvailable = false;
+      gptLog.phase({
+        kind: 'conversation',
+        label: 'create_azure_conversation',
+        startedAtMs: createStarted,
+        durationMs: Date.now() - createStarted,
+        ok: false,
+        error: (error as Error).message,
+        detail: { fallback: 'previous_response_id' },
+      });
       console.warn(
         `[Conversation] create unavailable — falling back to previous_response_id. ${(error as Error).message}`
       );
     }
   } else if (!conversationResponsesEndpoint) {
+    const resolveStarted = Date.now();
     conversationResponsesEndpoint = getConversationResponsesEndpoint();
+    gptLog.phase({
+      kind: 'endpoint',
+      label: 'resolve_conversation_responses_endpoint',
+      startedAtMs: resolveStarted,
+      durationMs: Date.now() - resolveStarted,
+      ok: Boolean(conversationResponsesEndpoint),
+      detail: {
+        conversationId,
+        responsesEndpoint: conversationResponsesEndpoint,
+        reusedExistingConversation: true,
+      },
+    });
+  }
+
+  if (conversationId && conversationResponsesEndpoint) {
+    gptLog.phase({
+      kind: 'endpoint',
+      label: 'responses_client_ready',
+      durationMs: 0,
+      ok: true,
+      detail: {
+        conversationId,
+        responsesEndpoint: conversationResponsesEndpoint,
+        auth: 'api-key header',
+        note: 'Per-request fetch client; no persistent SDK client instance',
+      },
+    });
   }
 
   const persistConversationBlob = async (extra?: { lastResponseId?: string }) => {
@@ -1251,18 +1415,43 @@ export async function runResponseAgent(options: {
       conversationId ||
       (extra?.lastResponseId ? `resp-chain:${extra.lastResponseId}` : undefined);
     if (!idForBlob) return;
+    const persistStarted = Date.now();
     const persisted = assetStore.exportPersisted();
-    await upsertConversationIdRecord({
-      userEmail: options.userEmail,
-      chatSessionId: options.chatSessionId,
-      conversationId: idForBlob,
-      lastResponseId: extra?.lastResponseId,
-      lastTotalTokens: tokenUsage.totalTokens || undefined,
-      pdfRefs: persisted.pdfRefs,
-      imageRefs: persisted.imageRefs,
-    }).catch((err) => {
+    try {
+      await upsertConversationIdRecord({
+        userEmail: options.userEmail,
+        chatSessionId: options.chatSessionId,
+        conversationId: idForBlob,
+        lastResponseId: extra?.lastResponseId,
+        lastTotalTokens: tokenUsage.totalTokens || undefined,
+        pdfRefs: persisted.pdfRefs,
+        imageRefs: persisted.imageRefs,
+      });
+      gptLog.phase({
+        kind: 'blob',
+        label: 'persist_conversation_blob',
+        startedAtMs: persistStarted,
+        durationMs: Date.now() - persistStarted,
+        ok: true,
+        detail: {
+          conversationId: idForBlob,
+          lastResponseId: extra?.lastResponseId || null,
+          pdfRefs: persisted.pdfRefs.length,
+          imageRefs: persisted.imageRefs.length,
+        },
+      });
+    } catch (err) {
+      gptLog.phase({
+        kind: 'blob',
+        label: 'persist_conversation_blob',
+        startedAtMs: persistStarted,
+        durationMs: Date.now() - persistStarted,
+        ok: false,
+        error: (err as Error).message,
+        detail: { conversationId: idForBlob },
+      });
       console.warn('[ConversationBlob] upsert failed:', (err as Error).message);
-    });
+    }
   };
 
   if (conversationJustCreated) {
@@ -1583,6 +1772,8 @@ export async function runResponseAgent(options: {
         console.warn(
           `[Conversation] missing/expired — recreating. prev=${conversationId} err=${(error as Error).message}`
         );
+        const recreateStarted = Date.now();
+        const prevConversationId = conversationId;
         try {
           const created = await createAzureConversation({
             metadata: {
@@ -1596,6 +1787,20 @@ export async function runResponseAgent(options: {
           conversationResponsesEndpoint = getConversationResponsesEndpoint();
           previousResponseId = undefined;
           pendingInput = buildFreshInput();
+          gptLog.phase({
+            kind: 'conversation',
+            label: 'recreate_azure_conversation',
+            startedAtMs: recreateStarted,
+            durationMs: Date.now() - recreateStarted,
+            ok: true,
+            detail: {
+              previousConversationId: prevConversationId,
+              conversationId: created.id,
+              endpointUsed: created.endpointUsed || null,
+              responsesEndpoint: conversationResponsesEndpoint,
+              reason: (error as Error).message,
+            },
+          });
           await persistConversationBlob();
         } catch (createErr) {
           conversationApiAvailable = false;
@@ -1603,6 +1808,19 @@ export async function runResponseAgent(options: {
           conversationResponsesEndpoint = null;
           previousResponseId = undefined;
           pendingInput = buildFreshInput();
+          gptLog.phase({
+            kind: 'conversation',
+            label: 'recreate_azure_conversation',
+            startedAtMs: recreateStarted,
+            durationMs: Date.now() - recreateStarted,
+            ok: false,
+            error: (createErr as Error).message,
+            detail: {
+              previousConversationId: prevConversationId,
+              fallback: 'chatHistory',
+              reason: (error as Error).message,
+            },
+          });
           console.warn(
             `[Conversation] recreate failed — chatHistory fallback. ${(createErr as Error).message}`
           );
@@ -1677,6 +1895,21 @@ export async function runResponseAgent(options: {
       roundStartedAt,
       `calls=${calls.length} finalChars=${(turn.text || '').length} tool_choice=auto mode=${mode}`
     );
+    gptLog.phase({
+      kind: 'timing',
+      label: `agent_round_${rounds}_complete`,
+      startedAtMs: roundStartedAt,
+      durationMs: roundDurationMs,
+      ok: true,
+      detail: {
+        functionCallCount: calls.length,
+        functionCalls: calls.map((c) => c.name),
+        finalChars: (turn.text || '').length,
+        responseId: turn.responseId || previousResponseId || null,
+        tool_choice: 'auto',
+        mode,
+      },
+    });
 
     if (!calls.length) {
       // Same turn already streamed phase=final_answer (or unphased message). No separate answer call.
@@ -1744,6 +1977,15 @@ export async function runResponseAgent(options: {
         ok = (executed.result as { ok?: boolean })?.ok !== false;
       } catch (error) {
         if (isAbortError(error) || signal?.aborted) {
+          gptLog.phase({
+            kind: 'tool',
+            label: `tool_${call.name}`,
+            startedAtMs: toolStartedAt,
+            durationMs: Date.now() - toolStartedAt,
+            ok: false,
+            error: 'aborted',
+            detail: { callId: call.callId, argsSummary },
+          });
           // Remaining open calls (including current) are settled in buildAbortedResult.
           const partial = rewriteFinalAnswerArtifacts(
             streamedAnswer || '',
@@ -1757,6 +1999,22 @@ export async function runResponseAgent(options: {
       }
       const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
       agentTiming(`tool_${call.name}`, toolStartedAt, ok ? 'ok' : `error=${summary}`);
+      gptLog.phase({
+        kind: 'tool',
+        label: `tool_${call.name}`,
+        startedAtMs: toolStartedAt,
+        durationMs: toolDurationMs,
+        ok,
+        error: ok ? undefined : summary,
+        detail: {
+          callId: call.callId,
+          argsSummary,
+          resultSummary: shortToolResultSummary(call.name, result, ok, summary),
+          tocEntryCount: (result as { tocEntryCount?: number })?.tocEntryCount,
+          chapterCount: (result as { chapterCount?: number })?.chapterCount,
+          pathCount: (result as { pathCount?: number })?.pathCount,
+        },
+      });
 
       const brief = shortToolResultSummary(call.name, result, ok, summary);
       for (let i = steps.length - 1; i >= 0; i--) {

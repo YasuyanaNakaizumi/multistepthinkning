@@ -50,8 +50,14 @@ documents.json
 certificate.crt
 private_key.pem
 
-# Local archives / samples
+# Large binary manuals / samples (do not push to GitHub)
+*.pdf
+*.PDF
+**/PDF/
+**/PDF_backup/
 *.zip
+*.7z
+*.rar
 
 # Misc
 .cache/

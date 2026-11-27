@@ -94,6 +94,14 @@
       padding: 0.12rem 0.55rem; background: #e2e8f0; color: #334155;
     }
     .badge.step { background: #dbeafe; color: #1e40af; }
+    .badge.kind-gpt { background: #dbeafe; color: #1e40af; }
+    .badge.kind-conversation { background: #fce7f3; color: #9d174d; }
+    .badge.kind-blob { background: #ffedd5; color: #9a3412; }
+    .badge.kind-endpoint { background: #e0e7ff; color: #3730a3; }
+    .badge.kind-tool { background: #dcfce7; color: #166534; }
+    .badge.kind-setup { background: #f3e8ff; color: #6b21a8; }
+    .badge.kind-timing { background: #e7e5e4; color: #44403c; }
+    .badge.ms { background: #ecfdf5; color: #065f46; font-variant-numeric: tabular-nums; }
     .at { font-size: 0.75rem; font-weight: 500; color: var(--muted); margin-left: auto; }
     .panels {
       display: grid; grid-template-columns: 1fr 1fr; gap: 0;
@@ -212,32 +220,61 @@
         </div>`;
     }
 
+    function formatMs(ms) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return null;
+      if (ms < 1000) return Math.round(ms) + 'ms';
+      if (ms < 10000) return (ms / 1000).toFixed(1) + 's';
+      return Math.round(ms / 1000) + 's';
+    }
+
     function renderDoc(doc, fileName) {
       const calls = Array.isArray(doc.calls) ? doc.calls : [];
-      const callsHtml = calls.map((call) => `
+      const totalLabel = formatMs(doc.totalDurationMs);
+      const callsHtml = calls.map((call) => {
+        const kind = String(call.kind || (call.request !== undefined ? 'gpt' : 'timing'));
+        const dur = formatMs(call.durationMs);
+        const ttft = formatMs(call.firstTokenMs);
+        const hasIo = call.request !== undefined || call.response !== undefined;
+        const detailOnly = !hasIo && call.detail !== undefined;
+        return `
         <details class="call" open>
           <summary>
             <span class="badge step">#${escapeHtml(call.step ?? '')}</span>
+            <span class="badge kind-${escapeHtml(kind)}">${escapeHtml(kind)}</span>
             <span>${escapeHtml(call.label || '(no label)')}</span>
+            ${dur ? `<span class="badge ms">${escapeHtml(dur)}</span>` : ''}
+            ${ttft ? `<span class="badge ms">TTFT ${escapeHtml(ttft)}</span>` : ''}
+            ${call.ok === false ? '<span class="badge" style="background:#fee2e2;color:#991b1b">error</span>' : ''}
             <span class="at">${escapeHtml(call.at || '')}</span>
           </summary>
-          <div class="panels">
+          ${hasIo ? `<div class="panels">
             ${panel('request', prepareRequestForDisplay(call.request, call.step))}
             ${panel('response', call.response)}
-          </div>
+          </div>` : ''}
+          ${detailOnly || call.detail !== undefined ? `<div class="panels"><div class="panel" style="grid-column:1/-1">${panel('detail', {
+            startedAt: call.startedAt || null,
+            durationMs: call.durationMs ?? null,
+            firstTokenMs: call.firstTokenMs ?? null,
+            ok: call.ok ?? null,
+            error: call.error || null,
+            detail: call.detail ?? null,
+          })}</div></div>` : ''}
         </details>
-      `).join('');
+      `;
+      }).join('');
 
       return `
         <section class="meta">
           <h2>${escapeHtml(fileName || 'GPT call log')}</h2>
           <dl>
             <dt>mode</dt><dd>${escapeHtml(doc.mode || '-')}</dd>
+            <dt>version</dt><dd>${escapeHtml(doc.version ?? '-')}</dd>
             <dt>startedAt</dt><dd>${escapeHtml(doc.startedAt || '-')}</dd>
             <dt>finishedAt</dt><dd>${escapeHtml(doc.finishedAt || '-')}</dd>
+            <dt>totalDuration</dt><dd>${escapeHtml(totalLabel || '-')}</dd>
             <dt>chatSessionId</dt><dd>${escapeHtml(doc.chatSessionId || '-')}</dd>
             <dt>conversationId</dt><dd>${escapeHtml(doc.conversationId || '-')}</dd>
-            <dt>calls</dt><dd>${calls.length}</dd>
+            <dt>steps</dt><dd>${calls.length}</dd>
           </dl>
           <div class="query"><strong>query</strong><br>${escapeHtml(doc.query || '')}</div>
         </section>

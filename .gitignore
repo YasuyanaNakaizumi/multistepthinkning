@@ -34,6 +34,15 @@ pnpm-debug.log*
 md_out_toc/
 documents.json
 
+# Large binary manuals / samples (do not push to GitHub)
+*.pdf
+*.PDF
+**/PDF/
+**/PDF_backup/
+*.zip
+*.7z
+*.rar
+
 # Generated files
 **/public/prompts.html
 __imgtest.ts
@@ -61,4 +70,3 @@ venv/
 .cache/
 coverage/
 *.local
-*.zip
